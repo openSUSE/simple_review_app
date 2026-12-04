@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  schedule:
+    - cron: '17 4 1 * *'  # monthly on the 1st at 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to re-publish (skip tagging)'
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Check and tag
+    if: github.event_name != 'workflow_dispatch' || !inputs.tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      # renovate: datasource=github-releases depName=orhun/git-cliff
+      CLIFF_VERSION: v2.14.2
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install git-cliff
+        run: |
+          set -euo pipefail
+          ver="${CLIFF_VERSION#v}"
+          name="git-cliff-${ver}-x86_64-unknown-linux-gnu.tar.gz"
+          base="https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}"
+          curl -sLo "$name" "$base/$name"
+          curl -sLo "$name.sha512" "$base/$name.sha512"
+          sha512sum --check --strict "$name.sha512"
+          tar xzf "$name"
+          sudo mv "git-cliff-${ver}/git-cliff" /usr/local/bin/
+          git-cliff --version
+      - name: Compute unreleased version and notes
+        id: version
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -o pipefail
+          git-cliff --unreleased --strip all > RELEASE_NOTES.md
+          echo "VERSION=$(git-cliff --bumped-version)" >> "$GITHUB_ENV"
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "No unreleased commits; nothing to release"
+            exit 0
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Verify required CI passed on the candidate SHA
+        if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          missing=0
+          for check in linters spec; do
+            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" \
+              --jq ".check_runs[] | select(.name == \"$check\") | .conclusion" \
+              | head -1)
+            if [ "$conclusion" != "success" ]; then
+              echo "Required check '$check' on $sha is '$conclusion' (expected success)"
+              missing=1
+            fi
+          done
+          if [ "$missing" -eq 1 ]; then
+            echo "Not all required checks passed on $sha; aborting release"
+            exit 1
+          fi
+          echo "All required checks passed on $sha"
+      - name: Tag the release
+        if: steps.version.outputs.version != ''
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag --cleanup=verbatim -F RELEASE_NOTES.md -- "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
+
+  publish:
+    name: Publish release
+    needs: tag
+    if: always() && (needs.tag.outputs.version != '' || inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Determine tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ needs.tag.outputs.version }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.tag.outputs.tag }}"
+          git fetch --tags
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; verifying"
+            gh release view "$tag"
+          else
+            gh release create "$tag" --verify-tag --title "$tag" --notes-from-tag
+            echo "Published release $tag"
+          fi

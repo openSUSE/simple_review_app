@@ -30,6 +30,18 @@ bundle exec rubocop
 - HTTP calls go through VCR; add or update a cassette in `spec/cassettes` rather than hitting the live GitHub API.
 - Fixtures live in `spec/fixtures`.
 
+## Commit conventions
+
+- Follow the [Conventional Commits](https://www.conventionalcommits.org/) format, e.g. `feat: add X` or `fix(scope): correct Y`. A CI job checks every PR commit and the PR title against this format.
+- Pull request titles become release notes entries — write them for users to read.
+
+## Releases
+
+- Releases are cut automatically on a monthly schedule by the `release` workflow, which tags the latest `master` SHA after required CI passes and publishes a GitHub release.
+- Any change with a conventional commit (feat, fix, chore, etc.) qualifies for the next release.
+- For an urgent release, trigger the `release` workflow manually via `workflow_dispatch`.
+- To retry a failed publish, pass the existing tag name as the `tag` input to the `release` workflow.
+
 ## Pull request process
 
 1. Open a pull request against `master`.
