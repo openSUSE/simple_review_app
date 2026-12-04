@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install git-cliff
         run: |
           set -euo pipefail
@@ -82,12 +83,14 @@ jobs:
           echo "All required checks passed on $sha"
       - name: Tag the release
         if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag --cleanup=verbatim -F RELEASE_NOTES.md -- "$VERSION" "$GITHUB_SHA"
-          git push origin "refs/tags/$VERSION"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$VERSION"
 
   publish:
     name: Publish release
@@ -100,25 +103,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Determine tag
         id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          TAG_VERSION: ${{ needs.tag.outputs.version }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_TAG" ]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=${{ needs.tag.outputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG_VERSION" >> "$GITHUB_OUTPUT"
           fi
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${{ steps.tag.outputs.tag }}"
           git fetch --tags
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists; verifying"
-            gh release view "$tag"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; verifying"
+            gh release view "$TAG"
           else
-            gh release create "$tag" --verify-tag --title "$tag" --notes-from-tag
-            echo "Published release $tag"
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-from-tag
+            echo "Published release $TAG"
           fi
