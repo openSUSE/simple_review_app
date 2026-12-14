@@ -1,8 +1,9 @@
 name: Release
 
 on:
-  schedule:
-    - cron: '17 4 1 * *'  # monthly on the 1st at 04:17 UTC
+  # Scheduled releases disabled for now; re-enable by restoring:
+  # schedule:
+  #   - cron: '17 4 1 * *'  # monthly on the 1st at 04:17 UTC
   workflow_dispatch:
     inputs:
       tag:
