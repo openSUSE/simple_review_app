@@ -1,0 +1,68 @@
+name: Release notes
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+
+permissions: {}
+
+concurrency:
+  group: release-notes
+  cancel-in-progress: true
+
+jobs:
+  update_release_draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      # renovate: datasource=github-releases depName=orhun/git-cliff
+      CLIFF_VERSION: v2.14.2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # git-cliff walks the full history
+          persist-credentials: false
+      # No third-party uses: — org action-allowlist policies startup-fail
+      # third-party actions before the job even starts; install from the
+      # first-party release instead. The tarball is verified against the
+      # release's own .sha512, so a Renovate version bump needs no edit.
+      - name: Install git-cliff
+        run: |
+          set -euo pipefail
+          ver="${CLIFF_VERSION#v}"
+          name="git-cliff-${ver}-x86_64-unknown-linux-gnu.tar.gz"
+          base="https://github.com/orhun/git-cliff/releases/download/${CLIFF_VERSION}"
+          curl -sLo "$name" "$base/$name"
+          curl -sLo "$name.sha512" "$base/$name.sha512"
+          sha512sum --check --strict "$name.sha512"
+          tar xzf "$name"
+          sudo mv "git-cliff-${ver}/git-cliff" /usr/local/bin/
+          git-cliff --version
+      - name: Compute the next version and its notes
+        env:
+          GITHUB_REPO: ${{ github.repository }}  # enables the GitHub integration
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # authenticates PR-title lookups
+        run: |
+          set -o pipefail
+          git-cliff --unreleased --strip all > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
+          echo "VERSION=$(git-cliff --bumped-version)" >> "$GITHUB_ENV"
+      - name: Refresh the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "No unreleased commits; draft unchanged"
+            exit 0
+          fi
+          # The draft is machine-owned: stale drafts are replaced so the tag
+          # target always matches the notes.
+          gh release list --json tagName,isDraft --jq \
+            '.[] | select(.isDraft) | .tagName' \
+            | xargs -r -n1 gh release delete --yes
+          gh release create "$VERSION" --draft --target "$GITHUB_SHA" \
+            --title "$VERSION" --notes-file RELEASE_NOTES.md
